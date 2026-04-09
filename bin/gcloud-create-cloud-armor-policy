@@ -1,0 +1,76 @@
+#!/bin/bash
+
+# 參數說明:
+# $1: PROJECT_ID (專案 ID)
+# $2: SCOPE (輸入 'global' 或 區域名稱如 'asia-east1')
+# $3: POLICY_NAME (政策名稱)
+# $4: DESCRIPTION (政策描述)
+# $5: RANGES (格式為 "IP:描述,IP:描述")
+
+PROJECT_ID=$1
+SCOPE=$2
+POLICY_NAME=$3
+POLICY_DESC=$4
+RANGES_STR=$5
+
+if [ -z "$PROJECT_ID" ] || [ -z "$SCOPE" ] || [ -z "$POLICY_NAME" ] || [ -z "$RANGES_STR" ]; then
+    echo "使用方式: $0 <PROJECT_ID> <global|REGION> <POLICY_NAME> <DESCRIPTION> <IP:DESC,IP:DESC,...>"
+    echo "範例: $0 my-project-id global my-policy 'My web policy' '1.2.3.4/32:Office,5.6.7.8/24:Home'"
+    exit 1
+fi
+
+# 設定 Region 參數
+REGION_FLAG=""
+if [ "$SCOPE" != "global" ]; then
+    REGION_FLAG="--region=$SCOPE"
+    echo "[訊息] 檢測到區域設定: $SCOPE"
+else
+    echo "[訊息] 設定為 Global 政策"
+fi
+
+echo "----------------------------------------------------"
+echo "1. 正在建立 Security Policy: $POLICY_NAME..."
+gcloud compute security-policies create "$POLICY_NAME" \
+    --project "$PROJECT_ID" \
+    --description "$POLICY_DESC" \
+    $REGION_FLAG
+
+echo "----------------------------------------------------"
+echo "2. 正在修改預設規則 (Priority 2147483647) 為 403 Access Denied..."
+gcloud compute security-policies rules update 2147483647 \
+    --project "$PROJECT_ID" \
+    --security-policy "$POLICY_NAME" \
+    --action "deny-403" \
+    $REGION_FLAG
+
+echo "----------------------------------------------------"
+echo "3. 正在加入白名單 IP 規則..."
+
+# 解析 IP 列表 (以逗號分隔)
+IFS=',' read -ra ADDR_LIST <<< "$RANGES_STR"
+PRIORITY=1000 # 起始優先級
+
+for item in "${ADDR_LIST[@]}"; do
+    # 解析 IP 與描述 (以冒號分隔)
+    IP_RANGE=$(echo "$item" | cut -d':' -f1)
+    IP_DESC=$(echo "$item" | cut -d':' -f2)
+
+    echo "   [加入規則] 優先級: $PRIORITY | 範圍: $IP_RANGE | 描述: $IP_DESC"
+
+    gcloud compute security-policies rules create "$PRIORITY" \
+        --project "$PROJECT_ID" \
+        --security-policy "$POLICY_NAME" \
+        --description "$IP_DESC" \
+        --src-ip-ranges "$IP_RANGE" \
+        --action "allow" \
+        $REGION_FLAG
+
+    # 優先級遞增 10，方便日後手動插入規則
+    PRIORITY=$((PRIORITY + 10))
+done
+
+echo "----------------------------------------------------"
+echo "設定完成！"
+echo "您可以使用以下指令查看結果："
+echo "gcloud compute security-policies describe $POLICY_NAME --project $PROJECT_ID $REGION_FLAG"
+
